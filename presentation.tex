@@ -1,0 +1,179 @@
+\documentclass[aspectratio=169, 10pt]{beamer}
+
+% Theme and Appearance
+\usetheme{Madrid}
+\usecolortheme{dolphin}
+\setbeamertemplate{navigation symbols}{} % Remove navigation clutter
+
+% Packages
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{booktabs}
+
+% Title Metadata
+\title[Tumor \& Chemo Dynamics]{Agent-Based Modeling: Tumor Microenvironment \& Chemotherapy Dynamics}
+\subtitle{Collective Intelligence --- Autumn 2026}
+\author[M. Zwain]{Mahdi Zwain}
+\institute[ELTE]{Faculty of Informatics \\ Eötvös Loránd University (ELTE)}
+\date{October 14, 2026}
+
+\begin{document}
+
+% ==============================================================================
+% SLIDE 1: Title Slide
+% ==============================================================================
+\begin{frame}
+    \titlepage
+\end{frame}
+
+% ==============================================================================
+% SLIDE 2: Introduction + Picture + Research Question
+% ==============================================================================
+\begin{frame}{Introduction \& Research Question}
+    \begin{columns}[c]
+        % Left Column: Research Question & Motivation
+        \begin{column}{0.55\textwidth}
+            \textbf{The Clinical Dilemma:}
+            \begin{itemize}
+                \item Chemotherapy targets cancer cells, but toxicity damages healthy tissue as well.
+                \item Tumors monopolize metabolic resources (Warburg effect) and develop resistance against chemo.
+            \end{itemize}
+            
+            \vspace{0.4cm}
+            \begin{block}{Research Question}
+                \textit{"What balance of nutrient inflow (glucose) and chemotherapy dosage creates a viable therapeutic window, thus eradicating cancer cells while maintaining healthy tissue viability?"}
+            \end{block}
+        \end{column}
+        
+        % Right Column: Cancer Image Placeholder
+        \begin{column}{0.42\textwidth}
+            \centering
+            \IfFileExists{cancer_image.png}{
+                \includegraphics[width=\linewidth, height=0.65\textheight, keepaspectratio]{cancer_image.png}
+            }{
+                \fbox{\begin{minipage}[c][0.6\textheight][c]{0.95\linewidth}
+                    \centering \textbf{[Insert Cancer Picture Here]}
+                \end{minipage}}
+            }
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ==============================================================================
+% SLIDE 3: Breeds & Main Two Sweep Parameters
+% ==============================================================================
+\begin{frame}{Agent Breeds \& Experimental Parameters}
+    \begin{columns}[t]
+        % Left Column: Breeds
+        \begin{column}{0.48\textwidth}
+            \begin{block}{Interacting Breeds}
+                \begin{itemize}
+                    \item \textbf{\texttt{normal-cells} (Healthy Tissue):}
+                    \begin{itemize}
+                        \item Baseline glucose uptake.
+                        \item Strictly contact-inhibited division.
+                        \item Natural senescence.
+                    \end{itemize}
+                    \vspace{0.2cm}
+                    \item \textbf{\texttt{cancer-cells} (Malignant Tumor):}
+                    \begin{itemize}
+                        \item Immortal (no natural aging).
+                        \item Greedy glucose consumption.
+                        \item Loss of contact inhibition.
+                        \item Develops chemo resistance with a metabolic division cost.
+                    \end{itemize}
+                \end{itemize}
+            \end{block}
+        \end{column}
+        
+        % Right Column: 2-Factor Sweep
+        \begin{column}{0.48\textwidth}
+            \begin{block}{Two-Factor Parameter Sweep}
+                Systematic BehaviorSpace parameter sweep across $4 \times 5 = 20$ grid configurations ($n = 20$ repetitions each, 400 total runs):
+                \begin{enumerate}
+                    \item \textbf{\texttt{glucose-inflow} $\in [0.5, 1.0, 1.5, 2.0]$:}
+                    \begin{itemize}
+                        \item Controls environmental nutrient regeneration.
+                        \item Governs metabolic competition.
+                    \end{itemize}
+                    \vspace{0.2cm}
+                    \item \textbf{\texttt{chemo-dosage} $\in [0.0, 1.0, 2.0, 3.0, 4.0]$:}
+                    \begin{itemize}
+                        \item Controls drug concentration during pulses.
+                        \item Dictates mortality via the non-linear Hill equation.
+                    \end{itemize}
+                \end{enumerate}
+            \end{block}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ==============================================================================
+% SLIDE 4: Environment & Hyperparameters (Screenshot)
+% ==============================================================================
+\begin{frame}{NetLogo Interface \& Hyperparameters}
+    \centering
+    \IfFileExists{interface_screenshot.png}{
+        \includegraphics[width=0.92\linewidth, height=0.82\textheight, keepaspectratio]{interface_screenshot.png}
+    }{
+        \fbox{\begin{minipage}[c][0.75\textheight][c]{0.88\linewidth}
+            \centering \Large \textbf{[Insert Screenshot of Interface Here]}
+        \end{minipage}}
+    }
+\end{frame}
+
+% ==============================================================================
+% SLIDE 5: Two Grid Plots (Heatmap & Contour) + Captions
+% ==============================================================================
+\begin{frame}{2D Sweep Results: Viability Heatmap \& Tumor Contour}
+    \begin{columns}[c]
+        % Left Column: Viability Heatmap
+        \begin{column}{0.49\textwidth}
+            \centering
+            \includegraphics[width=\linewidth]{1_heatmap_viability_ci.png}
+            \vspace{0.1cm}
+            {\scriptsize \textbf{Figure 1:} Healthy tissue viability (Mean $\pm$ 95\% CI). Tipping point occurs at Chemo $\ge 2.0$.\par}
+        \end{column}
+        
+        % Right Column: Tumor Contour
+        \begin{column}{0.49\textwidth}
+            \centering
+            \includegraphics[width=\linewidth]{2_contour_cancer_burden.png}
+            \vspace{0.1cm}
+            {\scriptsize \textbf{Figure 2:} Tumor burden contour isolines showing metabolic escape boundary at Glucose $\ge 1.25$.\par}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ==============================================================================
+% SLIDE 6: Timeseries Regimes + Caption + Relation to Grid
+% ==============================================================================
+\begin{frame}{Representative Regimes \& Grid Mapping}
+    \centering
+    \includegraphics[width=0.95\linewidth, height=0.45\textheight, keepaspectratio]{3_timeseries_regimes.png}
+    
+    \vspace{0.1cm}
+    \begin{block}{Mapping Regimes to Grid Coordinates}
+        \scriptsize
+        \begin{itemize}
+            \item \textbf{Bottom-Left (Glucose $\le 1.0$, Chemo $= 1.0$) $\rightarrow$ Regime A (Therapeutic Window):} \\
+            Tumor is eradicated by tick $\approx 140$ without inducing lethal toxicity; healthy tissue expands and stabilizes.
+            \item \textbf{Top-Left (Glucose $\ge 1.5$, Chemo $\le 1.0$) $\rightarrow$ Regime B (Lethal Tumor Takeover):} \\
+            Excess glucose enables cancer to out-consume normal cells, driving healthy tissue to complete extinction by tick $\approx 220$.
+            \item \textbf{Right Half (Chemo $\ge 2.0$, all Glucose) $\rightarrow$ Regime C (Severe Toxicity Collapse):} \\
+            Drug concentration crosses the Hill equation tolerance threshold, destroying all biological cells by tick $\approx 60$.
+        \end{itemize}
+    \end{block}
+\end{frame}
+
+% ==============================================================================
+% SLIDE 7: Thank You
+% ==============================================================================
+\begin{frame}
+    \centering
+    \vspace{1.5cm}
+    {\textbf{Thank You!}}
+\end{frame}
+
+\end{document}

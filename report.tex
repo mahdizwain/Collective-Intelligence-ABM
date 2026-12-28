@@ -1,0 +1,102 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{amsmath}   % <--- FIXES \text{...}
+\usepackage{titlesec}
+\usepackage{hyperref}
+\usepackage[moderate]{savetrees}
+
+\title{\textbf{Agent-Based Modeling Task: First Assignment}\\
+\Large Tumor Microenvironment \& Chemotherapy Dynamics}
+\author{Mahdi Zwain \\ Neptun: A9JTVP}
+\date{October 13, 2026 \\ \vspace{0.5cm} \textit{ELTE - Collective Intelligence}}
+
+\begin{document}
+
+\pagenumbering{gobble} % Suppresses page numbering on cover/TOC (fixes hyperref warning)
+\maketitle
+
+\tableofcontents
+
+\newpage
+\pagenumbering{arabic} % Starts page 1 here for the 2-page report
+
+\section{Model Summary}
+
+\subsection{Research Question}
+
+
+What balance of nutrient inflow (glucose) and
+chemotherapy dosage creates a viable therapeutic
+window, thus eradicating cancer cells while maintaining
+healthy tissue viability?
+
+\subsection{Breeds}
+The model consists of two interacting turtle breeds competing for space and resources:
+\begin{itemize}
+    \item \textbf{Normal-cells:} Represent healthy tissue. They reproduce only when sufficient space is available (contact inhibition) and die of natural senescence (old age).
+    \item \textbf{Cancer-cells:} Represent a malignant tumor. They are immortal, ignore contact inhibition, consume nutrients aggressively, and dynamically mutate to develop chemotherapy resistance. 
+\end{itemize}
+
+\subsection{Hyperparameters}
+The model is controlled by 7 adjustable hyperparameters via the interface sliders:
+\begin{enumerate}
+    \item \textbf{glucose-inflow:} The rate at which environmental nutrients regenerate per patch.
+    \item \textbf{chemo-dosage:} The concentration of chemotherapy drug applied to the environment.
+    \item \textbf{chemo-interval:} The frequency (in ticks) at which the chemotherapy pulses are administered.
+    \item \textbf{cancer-greed:} The metabolic multiplier dictating how much more glucose cancer cells consume compared to normal cells.
+    \item \textbf{starvation-tolerance:} The number of consecutive ticks a cell can survive without food.
+    \item \textbf{resistance-mutation-rate:} The maximum amount of drug resistance a cancer cell can acquire upon division.
+    \item \textbf{normal-lifespan:} The maximum tick age before a healthy cell undergoes natural death.
+\end{enumerate}
+
+\subsection{Interactions Between Agents and the Environment}
+The environment consists of a 2D grid of patches containing two diffusing chemicals: glucose (nutrients) and chemotherapy (toxin). The interactions are defined as follows:
+\begin{itemize}
+    \item A healthy cell needs a certain amount of glucose to accumulate energy.
+    \item It needs a certain amount of energy to split in two, and lives for a certain max age.
+    \item A cancer cell (1) does not die of old age, (2) initially reproduces aggressively, and (3) gradually grows more resistant to the chemo; as it becomes more resistant, it faces a metabolic penalty, making it more expensive to divide and reproduce.
+    \item Environmental toxicity is non-linear: Cell mortality from chemotherapy is calculated using the Hill equation, where a cell's acquired resistance shifts its $EC_{50}$ (lethal dose threshold) upwards, requiring exponentially more drug to kill it.
+\end{itemize}
+
+\newpage
+
+\section{Experiments \& Results}
+
+To evaluate the system, a two-factor BehaviorSpace sweep was conducted over 20 configurations: \texttt{glucose-inflow} (0.5 to 2.0) vs. \texttt{chemo-dosage} (0.0 to 4.0), with 20 repetitions per cell.
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}{0.4\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{1_heatmap_viability_ci.png}
+        \caption{Heatmap of Healthy Tissue Viability (Mean $\pm$ 95\% CI).}
+    \end{minipage}\hfill
+    \begin{minipage}{0.4\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{2_contour_cancer_burden.png}
+        \caption{Contour Map of Tumor Burden revealing phase transitions.}
+    \end{minipage}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{3_timeseries_regimes.png}
+    \caption{Representative time-series trajectories illustrating the three emergent regimes.}
+\end{figure}
+
+\subsection{Regime Analysis and Tipping Points}
+The parameter sweep reveals three distinct biological regimes separated by sharp phase transitions (tipping points):
+\begin{enumerate}
+    \item \textbf{Lethal Tumor Takeover:} Top-left quadrant; Occurs below the \textbf{Metabolic Escape Boundary} ($\text{Glucose} \ge 1.25$ at low chemo). Cancer cells overtake healthy ones.
+    \item \textbf{Severe Toxicity Collapse:} Right half; Occurs beyond the \textbf{Toxicity Tipping Point} ($\text{Chemo} \ge 2.0$). Too much chemo; all cells die.
+    \item \textbf{The Therapeutic Window:} Bottom-right quadrant; A narrow "sweet spot" regime where chemo is just enough to eradicate cancer while preserving healthy cells.
+\end{enumerate}
+
+\subsection{Takeaway and Limitations}
+A highly sensitive therapeutic window exists where chemotherapy can successfully clear a tumor, but excessive nutrients allow cancer to outcompete healthy tissue, and sub-lethal dosing inevitably selects for costly but incurable drug resistance. \\
+
+\noindent\textbf{Limitations \& Future Work:} The model utilizes a simplified 2D spatial grid that lacks complex 3D vascular networks for drug delivery. Future iterations should incorporate an active immune system breed (e.g., T-Cells) to model immunotherapy alongside traditional chemotherapy.
+
+\end{document}

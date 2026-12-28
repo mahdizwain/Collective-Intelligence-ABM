@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<experiments>
+  <experiment name="Therapeutic-Window-Sweep" repetitions="20" sequentialRunOrder="true" version="NetLogo 7.0.4" runMetricsEveryStep="false" timeLimit="5000">
+    <setup>setup</setup>
+    <go>go</go>
+    <metrics>
+      <metric>tissue-viability</metric>
+      <metric>count cancer-cells</metric>
+    </metrics>
+    <constants>
+      <enumeratedValueSet variable="glucose-inflow">
+        <value value="0.5"></value>
+        <value value="1"></value>
+        <value value="1.5"></value>
+        <value value="2"></value>
+      </enumeratedValueSet>
+      <enumeratedValueSet variable="chemo-dosage">
+        <value value="0"></value>
+        <value value="1"></value>
+        <value value="2"></value>
+        <value value="3"></value>
+        <value value="4"></value>
+      </enumeratedValueSet>
+      <enumeratedValueSet variable="chemo-interval">
+        <value value="30"></value>
+      </enumeratedValueSet>
+      <enumeratedValueSet variable="cancer-greed">
+        <value value="2"></value>
+      </enumeratedValueSet>
+      <enumeratedValueSet variable="starvation-tolerance">
+        <value value="10"></value>
+      </enumeratedValueSet>
+      <enumeratedValueSet variable="resistance-mutation-rate">
+        <value value="0.02"></value>
+      </enumeratedValueSet>
+      <enumeratedValueSet variable="normal-lifespan">
+        <value value="150"></value>
+      </enumeratedValueSet>
+    </constants>
+  </experiment>
+</experiments>

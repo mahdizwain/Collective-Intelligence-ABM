@@ -1,0 +1,1247 @@
+<?xml version="1.0" encoding="utf-8"?>
+<model version="NetLogo 7.0.4" snapToGrid="true">
+  <code><![CDATA[;; ==============================================================================
+;; 1. DECLARATIONS (Defining Breeds, Variables, and the Environment)
+;; ==============================================================================
+
+
+;; Two breeds, normal healthy cells, and cancer cells
+breed [ normal-cells normal-cell ]
+breed [ cancer-cells cancer-cell ]
+
+
+;; Attributes of cells
+turtles-own [
+  energy             ;; Accumulated from glucose; required to divide
+  age                ;; Ticks lived so far (used for senescence / natural death)
+  chemo-resistance   ;; Scalar [0.0 to 1.0]; reduces drug cytotoxicity (ie harmful effect of chemo)
+  ticks-starving     ;; Number of consecutive ticks the cell has currently been starving
+]
+
+
+;; two patches: glucose which is required fuel for cells, and chemo which kills cancer (and healthy cells)
+;; these are the two main competeting variables
+patches-own [
+  glucose               ;; Local nutrient concentration
+  chemo-concentration   ;; Chemotherapeutic drug level
+]
+
+
+globals [
+  tissue-viability         ;; Ratio of (Current normal cells) / (initial normal cells)
+  tumor-burden             ;; Fraction of total cells that are cancer
+  mean-cancer-resistance   ;; Average resistance across surviving cancer cells
+  initial-normal-count     ;; Baseline healthy cell count captured at setup
+]
+
+;; Note: The UI Sliders (glucose-inflow, chemo-dosage, chemo-interval, 
+;; cancer-greed, starvation-tolerance, resistance-mutation-rate, normal-lifespan)
+;; automatically act as global variables. We do not declare them here.
+
+;; ==============================================================================
+;; 2. SETUP PROCEDURES (Initializing the Model)
+;; ==============================================================================
+
+
+to setup
+  clear-all
+  
+  ;; detailed explanation within each function.
+  setup-environment
+  setup-normal-cells
+  setup-tumor-seed
+  
+  ;; Save the initial count so we can calculate % viability later
+  set initial-normal-count count normal-cells
+  
+  update-globals
+  reset-ticks 
+end
+
+to setup-environment
+  ;; SYNTAX: "ask patches" loops through every grid square.
+  ask patches [
+    ; glucose level 10-15 for each patch
+    set glucose 10 + random-float 5.0
+    set chemo-concentration 0
+    ;; Color patches a shade of green based on glucose
+    set pcolor scale-color green glucose 0 20
+  ]
+end
+
+to setup-normal-cells
+  create-normal-cells 400 [
+    setxy random-xcor random-ycor  ;; Scatter randomly across the map
+    set color sky
+    set shape "circle"
+    set energy 15 + random 10
+    set age random normal-lifespan ;; Randomize ages so they don't all die at once
+    set chemo-resistance 0.05      ;; Normal cells have a low, fixed resistance
+    set ticks-starving 0
+  ]
+end
+
+to setup-tumor-seed
+  ;; Spawn a small cluster of cancer cells in the center to simulate a primary tumor
+  create-cancer-cells 10 [
+    ;; coordinates of cancer cells between -2 and 2
+    setxy (random-float 4 - 2) (random-float 4 - 2)
+    set color red
+    set shape "circle"
+    set energy 20
+    set age 0
+    set chemo-resistance 0.05      ;; Starts low, but will mutate later; look at cancer-divide below
+    set ticks-starving 0
+  ]
+end
+
+;; ==============================================================================
+;; 3. MAIN LOOP (The "Go" Procedure)
+;; ==============================================================================
+
+to go
+  ;; Stop conditions: stop if everything is dead, or if we reach 1000 ticks.
+  if (count normal-cells = 0 and count cancer-cells = 0) [ stop ]
+  ;; if ticks >= 1000 [ stop ] ; removed this, max ticks will be enforced by the experiments
+  
+  update-environment
+  
+  ;; Normal cells take their turn
+  ask normal-cells [
+    cell-metabolize 1.0                ;; Normal cells consume 1x glucose
+    check-starvation
+    check-senescence
+    evaluate-toxicity 2.5              ;; EC50 is 2.5 (can be interpreted as lethal dose of chemo)
+    normal-divide
+  ]
+  
+  ;; Cancer cells take their turn
+  ask cancer-cells [
+    cell-metabolize cancer-greed       ;; Cancer cells consume greedy amount of glucose
+    check-starvation
+    evaluate-toxicity 1.2              ;; EC50 is 1.2 (lethal dose is smaller, ie more highly sensitive to chemo initially)
+    cancer-divide
+  ]
+  
+  update-globals
+  tick
+end
+
+;; ==============================================================================
+;; 4. BEHAVIOR HELPER PROCEDURES
+;; ==============================================================================
+
+to update-environment
+  ;; 1. Regenerate and diffuse glucose
+  ask patches [
+    if glucose < 15 [ set glucose glucose + glucose-inflow ]
+  ]
+  
+  diffuse glucose 0.2
+  
+  ;; 2. Apply Chemotherapy pulse (if dosage > 0 and interval is hit)
+  if chemo-dosage > 0 and (ticks mod chemo-interval = 0) [
+    ask patches [ set chemo-concentration chemo-concentration + chemo-dosage ]
+  ]
+  
+  ;; 3. Diffuse and decay Chemotherapy
+  diffuse chemo-concentration 0.25
+  ask patches [
+    set chemo-concentration chemo-concentration * 0.90 ;; 10% decay per tick
+    
+    ;; Update patch colors to reflect the environment
+    ;; If chemo is present, color shifts toward purple; otherwise green for glucose
+    ifelse chemo-concentration > 0.5 [
+      set pcolor scale-color violet chemo-concentration 0 10
+    ] [
+      set pcolor scale-color green glucose 0 20
+    ]
+  ]
+end
+
+to cell-metabolize [ greed-multiplier ]
+  ;; The cell tries to eat 'greed-multiplier' amount of glucose from its patch
+  ; multiply by 1.0 to convert to float
+  let desired-food 1.0 * greed-multiplier
+  
+  ifelse [glucose] of patch-here >= desired-food [
+    ;; Patch has enough food
+    set energy energy + desired-food ; add food to energy
+    ask patch-here [ set glucose glucose - desired-food ] ; expend from glucose
+    set ticks-starving 0 ; reset starving counter
+  ] [
+    ;; Patch does not have enough food; eat whatever is left and start starving
+    set energy energy + [glucose] of patch-here
+    ask patch-here [ set glucose 0 ]
+    set ticks-starving ticks-starving + 1
+  ]
+  
+  ;; Base metabolic cost of living
+  ; 0.5 is a baseline BMR (base metabolic rate, minimum energy needed to survive)
+  set energy energy - 0.5
+  set age age + 1
+end
+
+to check-starvation
+  ;; option 1: die since cell spent too much time without food
+  if ticks-starving > starvation-tolerance [ die ]
+  ;; option 2: die if energy is zero
+  if energy < 0 [ die ]
+end
+
+to check-senescence
+  ;; Only normal cells age and die naturally
+  if age > normal-lifespan [ die ]
+end
+
+;; PS: This is a NON-TRIVIAL FEATURE (Hill function)
+to evaluate-toxicity [ base-ec50 ]
+  let current-chemo [chemo-concentration] of patch-here
+  
+  if current-chemo > 0.1 [
+    ;; Calculate effective resistance. Resistance shifts the EC50 (lethal dose) higher.
+    ;; effective-ec50 is approx 4x higher than chemo-resistance (1.2 x 4 = 4.8)
+    ;; which makes approx 2x of the normal cell resistance of 2.5, which is a reasonable empirical value
+    let effective-ec50 base-ec50 * (1 + (3 * chemo-resistance))
+    
+    ;; Sigmoidal probability of death, from chemo and effective ec-50
+    ; derived directly from the Hill equation: https://en.wikipedia.org/wiki/Hill_equation_(biochemistry)
+    let kill-prob (current-chemo ^ 2) / ((current-chemo ^ 2) + (effective-ec50 ^ 2))
+    
+    ;; Kill cell with prob kill-prob
+    if random-float 1.0 < kill-prob [ die ]
+  ]
+end
+
+to normal-divide
+  ;; Normal cells divide if energy is high AND there is space (Contact Inhibition)
+  if energy > 20 and count turtles-on neighbors < 8 [
+    set energy energy / 2
+    ;; create a clone of the cell
+    hatch 1 [
+      set age 0
+      move-to one-of neighbors ;; move to an adjacent patch
+    ]
+  ]
+end
+
+to cancer-divide
+  ;; PS: Another Non-trivial feature (metabolic cost of resistance)
+  ;; Cancer cell division threshold goes UP as resistance goes UP 
+  ;; In ohter words, more resistant cancer cells require more energy to divide
+  ;; starting cancer cells have threshold of 15, which is an aggressive baseline advantage over normal cell, which need 20 to divide
+  ;; as they grow more resistant, they lose this advantage and the threshold increases, ie it becomes more expensive to divide
+  ;; multiply 15 (baseline) by a value proportional to chemo-resistance, and 0.5 is the penalty coefficient
+  let division-threshold 15 * (1 + (0.5 * chemo-resistance))
+  
+  ;; Cancer ignores contact inhibition (no space check)
+  if energy > division-threshold [
+    set energy energy / 2
+    hatch 1 [
+      set age 0
+      ;; Mutate resistance: add random amount, cap at 1.0
+      set chemo-resistance chemo-resistance + random-float resistance-mutation-rate
+      if chemo-resistance > 1.0 [ set chemo-resistance 1.0 ]
+      
+      move-to one-of neighbors
+    ]
+  ]
+end
+
+to update-globals
+  ;; Calculate metrics for the monitors and plots
+  let total-cells (count normal-cells + count cancer-cells)
+  
+  ifelse total-cells > 0 [
+    set tumor-burden (count cancer-cells / total-cells)
+  ] [
+    set tumor-burden 0
+  ]
+  
+  ifelse initial-normal-count > 0 [
+    set tissue-viability (count normal-cells / initial-normal-count)
+  ] [
+    set tissue-viability 0
+  ]
+  
+  ifelse count cancer-cells > 0 [
+    set mean-cancer-resistance mean [chemo-resistance] of cancer-cells
+  ] [
+    set mean-cancer-resistance 0
+  ]
+end]]></code>
+  <widgets>
+    <view x="368" wrappingAllowedX="true" y="10" frameRate="30.0" minPycor="-16" height="434" showTickCounter="true" patchSize="13.0" fontSize="10" wrappingAllowedY="true" width="434" tickCounterLabel="ticks" maxPycor="16" updateMode="0" maxPxcor="16" minPxcor="-16"></view>
+    <slider x="35" step="0.1" y="70" max="5.0" width="250" display="glucose-inflow" height="50" min="0.1" direction="Horizontal" default="2.9" variable="glucose-inflow"></slider>
+    <slider x="35" step="0.1" y="130" max="1.5" width="250" display="chemo-dosage" height="50" min="0" direction="Horizontal" default="1.1" variable="chemo-dosage"></slider>
+    <slider x="35" step="5" y="190" max="100" width="250" display="chemo-interval" height="50" min="10" direction="Horizontal" default="45.0" variable="chemo-interval"></slider>
+    <slider x="35" step="0.5" y="250" max="4" width="250" display="cancer-greed" height="50" min="1" direction="Horizontal" default="1.5" variable="cancer-greed"></slider>
+    <slider x="35" step="1" y="310" max="20" width="250" display="starvation-tolerance" height="50" min="1" direction="Horizontal" default="16.0" variable="starvation-tolerance"></slider>
+    <slider x="35" step="0.01" y="370" max="0.1" width="250" display="resistance-mutation-rate" height="50" min="0" direction="Horizontal" default="0.03" variable="resistance-mutation-rate"></slider>
+    <slider x="35" step="10" y="430" max="300" width="250" display="normal-lifespan" height="50" min="100" direction="Horizontal" default="170.0" variable="normal-lifespan"></slider>
+    <button x="505" y="475" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="75" display="go-once">go</button>
+    <button x="615" y="475" height="40" disableUntilTicks="false" forever="true" kind="Observer" width="55" display="go">go</button>
+    <plot x="825" autoPlotX="true" yMax="10.0" autoPlotY="true" yAxis="cells" y="270" xMin="0.0" height="265" legend="false" xMax="10.0" yMin="0.0" width="370" xAxis="time" display="Populations">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="Normal" color="-13345367" legend="true">
+        <setup></setup>
+        <update>plot count normal-cells</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Cancer" color="-2674135" legend="true">
+        <setup></setup>
+        <update>plot count cancer-cells</update>
+      </pen>
+    </plot>
+    <plot x="970" autoPlotX="true" yMax="10.0" autoPlotY="true" yAxis="Count" y="25" xMin="0.0" height="175" legend="false" xMax="10.0" yMin="0.0" width="230" xAxis="Resistance [0.0 - 1.0]" display="Cancer Resistance Spread">
+      <setup>set-plot-x-range 0.0 1.05
+set-histogram-num-bars 21</setup>
+      <update></update>
+      <pen interval="1.0" mode="1" display="Res" color="-16777216" legend="true">
+        <setup></setup>
+        <update>if any? cancer-cells [ histogram [ chemo-resistance ] of cancer-cells ]
+</update>
+      </pen>
+    </plot>
+    <monitor x="825" precision="17" y="180" height="60" fontSize="11" width="120" display="Mean Resistance">precision mean-cancer-resistance 3</monitor>
+    <monitor x="825" precision="17" y="100" height="60" fontSize="11" width="115" display="Tumor %">(precision (tumor-burden * 100) 1)</monitor>
+    <monitor x="825" precision="17" y="25" height="60" fontSize="11" width="115" display="Viability %">(precision (tissue-viability * 100) 1)</monitor>
+    <button x="410" y="475" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="60">setup</button>
+  </widgets>
+  <info>## WHAT IS IT?
+This model simulates the tumor microenvironment to explore the dynamics of chemotherapy treatment, nutrient competition, and the evolutionary emergence of drug resistance. It allows users to search for a "Therapeutic Window": a delicate balance where a drug dosage is strong enough to kill cancer cells but weak enough to keep the healthy host tissue alive.
+
+## HOW IT WORKS
+There are two interacting agent breeds: `normal-cells` and `cancer-cells`.
+- **Normal cells** consume glucose to gain energy, divide only when space permits (contact inhibition), and die of old age. 
+- **Cancer cells** are immortal, ignore contact inhibition, and consume glucose aggressively. 
+- **Interaction:** The two breeds compete for regenerating environmental glucose. Cancer cells can mutate to gain `chemo-resistance`. However, resistance incurs a *metabolic penalty*—highly resistant cancer cells require significantly more energy to divide.
+- **The Environment:** The patches simulate a dynamic tissue field that continuously diffuses and regenerates glucose, while also diffusing and decaying applied pulses of chemotherapy.
+
+## THE HILL EQUATION (NON-TRIVIAL MECHANISM)
+Cell death from chemotherapy is not random; it is calculated using the **Hill Equation**, a standard pharmacodynamic model. 
+The probability of a cell dying is determined by a sigmoidal (S-shaped) curve based on the local drug concentration and the cell's `EC50` (the dose required to kill 50% of cells). 
+Furhter Info: https://en.wikipedia.org/wiki/Hill_equation_(biochemistry)
+As a cancer cell mutates and its `chemo-resistance` increases, its `EC50` shifts higher. This means it requires exponentially larger, more toxic doses of chemotherapy to kill it, perfectly modeling clinical drug resistance.
+
+## HOW TO USE IT
+Adjust the sliders to set the biological and chemical conditions, then press **setup** and **go**. 
+
+**Parameters:**
+* `glucose-inflow`: The baseline nutrient regeneration rate of the tissue.
+* `chemo-dosage`: The concentration of the chemotherapy drug applied.
+* `chemo-interval`: How often (in ticks) the chemotherapy is administered.
+* `cancer-greed`: The multiplier determining how much faster cancer eats glucose compared to normal cells.
+* `starvation-tolerance`: How many ticks a cell can survive with zero energy.
+* `resistance-mutation-rate`: How fast cancer mutates to resist the drug upon division.
+* `normal-lifespan`: The natural age limit of healthy cells.
+
+## UNDERSTANDING THE MONITORS
+* **Viability %**: The ratio of current healthy cells compared to the starting population. A value of 100% means the tissue is stable. Above 100% indicates healthy tissue expansion. Drops toward 0% indicate toxic organ failure or starvation.
+* **Tumor %**: The percentage of the total cell population made up of cancer cells.
+* **Mean Resistance**: A scale from 0.0 to 1.0 indicating the average drug resistance of the surviving tumor. If this climbs during treatment, the tumor is evolving and will likely relapse.</info>
+  <turtleShapes>
+    <shape name="default" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="5"></point>
+        <point x="40" y="250"></point>
+        <point x="150" y="205"></point>
+        <point x="260" y="250"></point>
+      </polygon>
+    </shape>
+    <shape name="airplane" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="0"></point>
+        <point x="135" y="15"></point>
+        <point x="120" y="60"></point>
+        <point x="120" y="105"></point>
+        <point x="15" y="165"></point>
+        <point x="15" y="195"></point>
+        <point x="120" y="180"></point>
+        <point x="135" y="240"></point>
+        <point x="105" y="270"></point>
+        <point x="120" y="285"></point>
+        <point x="150" y="270"></point>
+        <point x="180" y="285"></point>
+        <point x="210" y="270"></point>
+        <point x="165" y="240"></point>
+        <point x="180" y="180"></point>
+        <point x="285" y="195"></point>
+        <point x="285" y="165"></point>
+        <point x="180" y="105"></point>
+        <point x="180" y="60"></point>
+        <point x="165" y="15"></point>
+      </polygon>
+    </shape>
+    <shape name="arrow" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="0"></point>
+        <point x="0" y="150"></point>
+        <point x="105" y="150"></point>
+        <point x="105" y="293"></point>
+        <point x="195" y="293"></point>
+        <point x="195" y="150"></point>
+        <point x="300" y="150"></point>
+      </polygon>
+    </shape>
+    <shape name="box" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="285"></point>
+        <point x="285" y="225"></point>
+        <point x="285" y="75"></point>
+        <point x="150" y="135"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="135"></point>
+        <point x="15" y="75"></point>
+        <point x="150" y="15"></point>
+        <point x="285" y="75"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="15" y="75"></point>
+        <point x="15" y="225"></point>
+        <point x="150" y="285"></point>
+        <point x="150" y="135"></point>
+      </polygon>
+      <line endX="150" startY="285" marked="false" color="255" endY="135" startX="150"></line>
+      <line endX="15" startY="135" marked="false" color="255" endY="75" startX="150"></line>
+      <line endX="285" startY="135" marked="false" color="255" endY="75" startX="150"></line>
+    </shape>
+    <shape name="bug" rotatable="true" editableColorIndex="0">
+      <circle x="96" y="182" marked="true" color="-1920102913" diameter="108" filled="true"></circle>
+      <circle x="110" y="127" marked="true" color="-1920102913" diameter="80" filled="true"></circle>
+      <circle x="110" y="75" marked="true" color="-1920102913" diameter="80" filled="true"></circle>
+      <line endX="80" startY="100" marked="true" color="-1920102913" endY="30" startX="150"></line>
+      <line endX="220" startY="100" marked="true" color="-1920102913" endY="30" startX="150"></line>
+    </shape>
+    <shape name="butterfly" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="165"></point>
+        <point x="209" y="199"></point>
+        <point x="225" y="225"></point>
+        <point x="225" y="255"></point>
+        <point x="195" y="270"></point>
+        <point x="165" y="255"></point>
+        <point x="150" y="240"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="165"></point>
+        <point x="89" y="198"></point>
+        <point x="75" y="225"></point>
+        <point x="75" y="255"></point>
+        <point x="105" y="270"></point>
+        <point x="135" y="255"></point>
+        <point x="150" y="240"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="139" y="148"></point>
+        <point x="100" y="105"></point>
+        <point x="55" y="90"></point>
+        <point x="25" y="90"></point>
+        <point x="10" y="105"></point>
+        <point x="10" y="135"></point>
+        <point x="25" y="180"></point>
+        <point x="40" y="195"></point>
+        <point x="85" y="194"></point>
+        <point x="139" y="163"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="162" y="150"></point>
+        <point x="200" y="105"></point>
+        <point x="245" y="90"></point>
+        <point x="275" y="90"></point>
+        <point x="290" y="105"></point>
+        <point x="290" y="135"></point>
+        <point x="275" y="180"></point>
+        <point x="260" y="195"></point>
+        <point x="215" y="195"></point>
+        <point x="162" y="165"></point>
+      </polygon>
+      <polygon color="255" filled="true" marked="false">
+        <point x="150" y="255"></point>
+        <point x="135" y="225"></point>
+        <point x="120" y="150"></point>
+        <point x="135" y="120"></point>
+        <point x="150" y="105"></point>
+        <point x="165" y="120"></point>
+        <point x="180" y="150"></point>
+        <point x="165" y="225"></point>
+      </polygon>
+      <circle x="135" y="90" marked="false" color="255" diameter="30" filled="true"></circle>
+      <line endX="195" startY="105" marked="false" color="255" endY="60" startX="150"></line>
+      <line endX="105" startY="105" marked="false" color="255" endY="60" startX="150"></line>
+    </shape>
+    <shape name="car" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="300" y="180"></point>
+        <point x="279" y="164"></point>
+        <point x="261" y="144"></point>
+        <point x="240" y="135"></point>
+        <point x="226" y="132"></point>
+        <point x="213" y="106"></point>
+        <point x="203" y="84"></point>
+        <point x="185" y="63"></point>
+        <point x="159" y="50"></point>
+        <point x="135" y="50"></point>
+        <point x="75" y="60"></point>
+        <point x="0" y="150"></point>
+        <point x="0" y="165"></point>
+        <point x="0" y="225"></point>
+        <point x="300" y="225"></point>
+        <point x="300" y="180"></point>
+      </polygon>
+      <circle x="180" y="180" marked="false" color="255" diameter="90" filled="true"></circle>
+      <circle x="30" y="180" marked="false" color="255" diameter="90" filled="true"></circle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="162" y="80"></point>
+        <point x="132" y="78"></point>
+        <point x="134" y="135"></point>
+        <point x="209" y="135"></point>
+        <point x="194" y="105"></point>
+        <point x="189" y="96"></point>
+        <point x="180" y="89"></point>
+      </polygon>
+      <circle x="47" y="195" marked="true" color="-1920102913" diameter="58" filled="true"></circle>
+      <circle x="195" y="195" marked="true" color="-1920102913" diameter="58" filled="true"></circle>
+    </shape>
+    <shape name="circle" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+    </shape>
+    <shape name="circle 2" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+      <circle x="30" y="30" marked="false" color="255" diameter="240" filled="true"></circle>
+    </shape>
+    <shape name="cow" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="200" y="193"></point>
+        <point x="197" y="249"></point>
+        <point x="179" y="249"></point>
+        <point x="177" y="196"></point>
+        <point x="166" y="187"></point>
+        <point x="140" y="189"></point>
+        <point x="93" y="191"></point>
+        <point x="78" y="179"></point>
+        <point x="72" y="211"></point>
+        <point x="49" y="209"></point>
+        <point x="48" y="181"></point>
+        <point x="37" y="149"></point>
+        <point x="25" y="120"></point>
+        <point x="25" y="89"></point>
+        <point x="45" y="72"></point>
+        <point x="103" y="84"></point>
+        <point x="179" y="75"></point>
+        <point x="198" y="76"></point>
+        <point x="252" y="64"></point>
+        <point x="272" y="81"></point>
+        <point x="293" y="103"></point>
+        <point x="285" y="121"></point>
+        <point x="255" y="121"></point>
+        <point x="242" y="118"></point>
+        <point x="224" y="167"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="73" y="210"></point>
+        <point x="86" y="251"></point>
+        <point x="62" y="249"></point>
+        <point x="48" y="208"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="25" y="114"></point>
+        <point x="16" y="195"></point>
+        <point x="9" y="204"></point>
+        <point x="23" y="213"></point>
+        <point x="25" y="200"></point>
+        <point x="39" y="123"></point>
+      </polygon>
+    </shape>
+    <shape name="cylinder" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+    </shape>
+    <shape name="dot" rotatable="false" editableColorIndex="0">
+      <circle x="90" y="90" marked="true" color="-1920102913" diameter="120" filled="true"></circle>
+    </shape>
+    <shape name="face happy" rotatable="false" editableColorIndex="0">
+      <circle x="8" y="8" marked="true" color="-1920102913" diameter="285" filled="true"></circle>
+      <circle x="60" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <circle x="180" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="150" y="255"></point>
+        <point x="90" y="239"></point>
+        <point x="62" y="213"></point>
+        <point x="47" y="191"></point>
+        <point x="67" y="179"></point>
+        <point x="90" y="203"></point>
+        <point x="109" y="218"></point>
+        <point x="150" y="225"></point>
+        <point x="192" y="218"></point>
+        <point x="210" y="203"></point>
+        <point x="227" y="181"></point>
+        <point x="251" y="194"></point>
+        <point x="236" y="217"></point>
+        <point x="212" y="240"></point>
+      </polygon>
+    </shape>
+    <shape name="face neutral" rotatable="false" editableColorIndex="0">
+      <circle x="8" y="7" marked="true" color="-1920102913" diameter="285" filled="true"></circle>
+      <circle x="60" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <circle x="180" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <rectangle endX="240" startY="195" marked="false" color="255" endY="225" startX="60" filled="true"></rectangle>
+    </shape>
+    <shape name="face sad" rotatable="false" editableColorIndex="0">
+      <circle x="8" y="8" marked="true" color="-1920102913" diameter="285" filled="true"></circle>
+      <circle x="60" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <circle x="180" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="150" y="168"></point>
+        <point x="90" y="184"></point>
+        <point x="62" y="210"></point>
+        <point x="47" y="232"></point>
+        <point x="67" y="244"></point>
+        <point x="90" y="220"></point>
+        <point x="109" y="205"></point>
+        <point x="150" y="198"></point>
+        <point x="192" y="205"></point>
+        <point x="210" y="220"></point>
+        <point x="227" y="242"></point>
+        <point x="251" y="229"></point>
+        <point x="236" y="206"></point>
+        <point x="212" y="183"></point>
+      </polygon>
+    </shape>
+    <shape name="fish" rotatable="false" editableColorIndex="0">
+      <polygon color="-1" filled="true" marked="false">
+        <point x="44" y="131"></point>
+        <point x="21" y="87"></point>
+        <point x="15" y="86"></point>
+        <point x="0" y="120"></point>
+        <point x="15" y="150"></point>
+        <point x="0" y="180"></point>
+        <point x="13" y="214"></point>
+        <point x="20" y="212"></point>
+        <point x="45" y="166"></point>
+      </polygon>
+      <polygon color="-1" filled="true" marked="false">
+        <point x="135" y="195"></point>
+        <point x="119" y="235"></point>
+        <point x="95" y="218"></point>
+        <point x="76" y="210"></point>
+        <point x="46" y="204"></point>
+        <point x="60" y="165"></point>
+      </polygon>
+      <polygon color="-1" filled="true" marked="false">
+        <point x="75" y="45"></point>
+        <point x="83" y="77"></point>
+        <point x="71" y="103"></point>
+        <point x="86" y="114"></point>
+        <point x="166" y="78"></point>
+        <point x="135" y="60"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="30" y="136"></point>
+        <point x="151" y="77"></point>
+        <point x="226" y="81"></point>
+        <point x="280" y="119"></point>
+        <point x="292" y="146"></point>
+        <point x="292" y="160"></point>
+        <point x="287" y="170"></point>
+        <point x="270" y="195"></point>
+        <point x="195" y="210"></point>
+        <point x="151" y="212"></point>
+        <point x="30" y="166"></point>
+      </polygon>
+      <circle x="215" y="106" marked="false" color="255" diameter="30" filled="true"></circle>
+    </shape>
+    <shape name="flag" rotatable="false" editableColorIndex="0">
+      <rectangle endX="75" startY="15" marked="true" color="-1920102913" endY="300" startX="60" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="90" y="150"></point>
+        <point x="270" y="90"></point>
+        <point x="90" y="30"></point>
+      </polygon>
+      <line endX="90" startY="135" marked="true" color="-1920102913" endY="135" startX="75"></line>
+      <line endX="90" startY="45" marked="true" color="-1920102913" endY="45" startX="75"></line>
+    </shape>
+    <shape name="flower" rotatable="false" editableColorIndex="0">
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="135" y="120"></point>
+        <point x="165" y="165"></point>
+        <point x="180" y="210"></point>
+        <point x="180" y="240"></point>
+        <point x="150" y="300"></point>
+        <point x="165" y="300"></point>
+        <point x="195" y="240"></point>
+        <point x="195" y="195"></point>
+        <point x="165" y="135"></point>
+      </polygon>
+      <circle x="85" y="132" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="130" y="147" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="192" y="85" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="85" y="40" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="177" y="40" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="177" y="132" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="70" y="85" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="130" y="25" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="96" y="51" marked="true" color="-1920102913" diameter="108" filled="true"></circle>
+      <circle x="113" y="68" marked="false" color="255" diameter="74" filled="true"></circle>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="189" y="233"></point>
+        <point x="219" y="188"></point>
+        <point x="249" y="173"></point>
+        <point x="279" y="188"></point>
+        <point x="234" y="218"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="180" y="255"></point>
+        <point x="150" y="210"></point>
+        <point x="105" y="210"></point>
+        <point x="75" y="240"></point>
+        <point x="135" y="240"></point>
+      </polygon>
+    </shape>
+    <shape name="house" rotatable="false" editableColorIndex="0">
+      <rectangle endX="255" startY="120" marked="true" color="-1920102913" endY="285" startX="45" filled="true"></rectangle>
+      <rectangle endX="180" startY="210" marked="false" color="255" endY="285" startX="120" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="15" y="120"></point>
+        <point x="150" y="15"></point>
+        <point x="285" y="120"></point>
+      </polygon>
+      <line endX="270" startY="120" marked="false" color="255" endY="120" startX="30"></line>
+    </shape>
+    <shape name="leaf" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="210"></point>
+        <point x="135" y="195"></point>
+        <point x="120" y="210"></point>
+        <point x="60" y="210"></point>
+        <point x="30" y="195"></point>
+        <point x="60" y="180"></point>
+        <point x="60" y="165"></point>
+        <point x="15" y="135"></point>
+        <point x="30" y="120"></point>
+        <point x="15" y="105"></point>
+        <point x="40" y="104"></point>
+        <point x="45" y="90"></point>
+        <point x="60" y="90"></point>
+        <point x="90" y="105"></point>
+        <point x="105" y="120"></point>
+        <point x="120" y="120"></point>
+        <point x="105" y="60"></point>
+        <point x="120" y="60"></point>
+        <point x="135" y="30"></point>
+        <point x="150" y="15"></point>
+        <point x="165" y="30"></point>
+        <point x="180" y="60"></point>
+        <point x="195" y="60"></point>
+        <point x="180" y="120"></point>
+        <point x="195" y="120"></point>
+        <point x="210" y="105"></point>
+        <point x="240" y="90"></point>
+        <point x="255" y="90"></point>
+        <point x="263" y="104"></point>
+        <point x="285" y="105"></point>
+        <point x="270" y="120"></point>
+        <point x="285" y="135"></point>
+        <point x="240" y="165"></point>
+        <point x="240" y="180"></point>
+        <point x="270" y="195"></point>
+        <point x="240" y="210"></point>
+        <point x="180" y="210"></point>
+        <point x="165" y="195"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="195"></point>
+        <point x="135" y="240"></point>
+        <point x="120" y="255"></point>
+        <point x="105" y="255"></point>
+        <point x="105" y="285"></point>
+        <point x="135" y="285"></point>
+        <point x="165" y="240"></point>
+        <point x="165" y="195"></point>
+      </polygon>
+    </shape>
+    <shape name="line" rotatable="true" editableColorIndex="0">
+      <line endX="150" startY="0" marked="true" color="-1920102913" endY="300" startX="150"></line>
+    </shape>
+    <shape name="line half" rotatable="true" editableColorIndex="0">
+      <line endX="150" startY="0" marked="true" color="-1920102913" endY="150" startX="150"></line>
+    </shape>
+    <shape name="pentagon" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="15"></point>
+        <point x="15" y="120"></point>
+        <point x="60" y="285"></point>
+        <point x="240" y="285"></point>
+        <point x="285" y="120"></point>
+      </polygon>
+    </shape>
+    <shape name="person" rotatable="false" editableColorIndex="0">
+      <circle x="110" y="5" marked="true" color="-1920102913" diameter="80" filled="true"></circle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="105" y="90"></point>
+        <point x="120" y="195"></point>
+        <point x="90" y="285"></point>
+        <point x="105" y="300"></point>
+        <point x="135" y="300"></point>
+        <point x="150" y="225"></point>
+        <point x="165" y="300"></point>
+        <point x="195" y="300"></point>
+        <point x="210" y="285"></point>
+        <point x="180" y="195"></point>
+        <point x="195" y="90"></point>
+      </polygon>
+      <rectangle endX="172" startY="79" marked="true" color="-1920102913" endY="94" startX="127" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="195" y="90"></point>
+        <point x="240" y="150"></point>
+        <point x="225" y="180"></point>
+        <point x="165" y="105"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="105" y="90"></point>
+        <point x="60" y="150"></point>
+        <point x="75" y="180"></point>
+        <point x="135" y="105"></point>
+      </polygon>
+    </shape>
+    <shape name="plant" rotatable="false" editableColorIndex="0">
+      <rectangle endX="165" startY="90" marked="true" color="-1920102913" endY="300" startX="135" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="255"></point>
+        <point x="90" y="210"></point>
+        <point x="45" y="195"></point>
+        <point x="75" y="255"></point>
+        <point x="135" y="285"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="165" y="255"></point>
+        <point x="210" y="210"></point>
+        <point x="255" y="195"></point>
+        <point x="225" y="255"></point>
+        <point x="165" y="285"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="180"></point>
+        <point x="90" y="135"></point>
+        <point x="45" y="120"></point>
+        <point x="75" y="180"></point>
+        <point x="135" y="210"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="165" y="180"></point>
+        <point x="165" y="210"></point>
+        <point x="225" y="180"></point>
+        <point x="255" y="120"></point>
+        <point x="210" y="135"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="105"></point>
+        <point x="90" y="60"></point>
+        <point x="45" y="45"></point>
+        <point x="75" y="105"></point>
+        <point x="135" y="135"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="165" y="105"></point>
+        <point x="165" y="135"></point>
+        <point x="225" y="105"></point>
+        <point x="255" y="45"></point>
+        <point x="210" y="60"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="90"></point>
+        <point x="120" y="45"></point>
+        <point x="150" y="15"></point>
+        <point x="180" y="45"></point>
+        <point x="165" y="90"></point>
+      </polygon>
+    </shape>
+    <shape name="sheep" rotatable="false" editableColorIndex="15">
+      <circle x="203" y="65" marked="true" color="-1" diameter="88" filled="true"></circle>
+      <circle x="70" y="65" marked="true" color="-1" diameter="162" filled="true"></circle>
+      <circle x="150" y="105" marked="true" color="-1" diameter="120" filled="true"></circle>
+      <polygon color="-1920102913" filled="true" marked="false">
+        <point x="218" y="120"></point>
+        <point x="240" y="165"></point>
+        <point x="255" y="165"></point>
+        <point x="278" y="120"></point>
+      </polygon>
+      <circle x="214" y="72" marked="false" color="-1920102913" diameter="67" filled="true"></circle>
+      <rectangle endX="179" startY="223" marked="true" color="-1" endY="298" startX="164" filled="true"></rectangle>
+      <polygon color="-1" filled="true" marked="true">
+        <point x="45" y="285"></point>
+        <point x="30" y="285"></point>
+        <point x="30" y="240"></point>
+        <point x="15" y="195"></point>
+        <point x="45" y="210"></point>
+      </polygon>
+      <circle x="3" y="83" marked="true" color="-1" diameter="150" filled="true"></circle>
+      <rectangle endX="80" startY="221" marked="true" color="-1" endY="296" startX="65" filled="true"></rectangle>
+      <polygon color="-1" filled="true" marked="true">
+        <point x="195" y="285"></point>
+        <point x="210" y="285"></point>
+        <point x="210" y="240"></point>
+        <point x="240" y="210"></point>
+        <point x="195" y="210"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="false">
+        <point x="276" y="85"></point>
+        <point x="285" y="105"></point>
+        <point x="302" y="99"></point>
+        <point x="294" y="83"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="false">
+        <point x="219" y="85"></point>
+        <point x="210" y="105"></point>
+        <point x="193" y="99"></point>
+        <point x="201" y="83"></point>
+      </polygon>
+    </shape>
+    <shape name="square" rotatable="false" editableColorIndex="0">
+      <rectangle endX="270" startY="30" marked="true" color="-1920102913" endY="270" startX="30" filled="true"></rectangle>
+    </shape>
+    <shape name="square 2" rotatable="false" editableColorIndex="0">
+      <rectangle endX="270" startY="30" marked="true" color="-1920102913" endY="270" startX="30" filled="true"></rectangle>
+      <rectangle endX="240" startY="60" marked="false" color="255" endY="240" startX="60" filled="true"></rectangle>
+    </shape>
+    <shape name="star" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="151" y="1"></point>
+        <point x="185" y="108"></point>
+        <point x="298" y="108"></point>
+        <point x="207" y="175"></point>
+        <point x="242" y="282"></point>
+        <point x="151" y="216"></point>
+        <point x="59" y="282"></point>
+        <point x="94" y="175"></point>
+        <point x="3" y="108"></point>
+        <point x="116" y="108"></point>
+      </polygon>
+    </shape>
+    <shape name="target" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+      <circle x="30" y="30" marked="false" color="255" diameter="240" filled="true"></circle>
+      <circle x="60" y="60" marked="true" color="-1920102913" diameter="180" filled="true"></circle>
+      <circle x="90" y="90" marked="false" color="255" diameter="120" filled="true"></circle>
+      <circle x="120" y="120" marked="true" color="-1920102913" diameter="60" filled="true"></circle>
+    </shape>
+    <shape name="tree" rotatable="false" editableColorIndex="0">
+      <circle x="118" y="3" marked="true" color="-1920102913" diameter="94" filled="true"></circle>
+      <rectangle endX="180" startY="195" marked="false" color="-1653716737" endY="300" startX="120" filled="true"></rectangle>
+      <circle x="65" y="21" marked="true" color="-1920102913" diameter="108" filled="true"></circle>
+      <circle x="116" y="41" marked="true" color="-1920102913" diameter="127" filled="true"></circle>
+      <circle x="45" y="90" marked="true" color="-1920102913" diameter="120" filled="true"></circle>
+      <circle x="104" y="74" marked="true" color="-1920102913" diameter="152" filled="true"></circle>
+    </shape>
+    <shape name="triangle" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="30"></point>
+        <point x="15" y="255"></point>
+        <point x="285" y="255"></point>
+      </polygon>
+    </shape>
+    <shape name="triangle 2" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="30"></point>
+        <point x="15" y="255"></point>
+        <point x="285" y="255"></point>
+      </polygon>
+      <polygon color="255" filled="true" marked="false">
+        <point x="151" y="99"></point>
+        <point x="225" y="223"></point>
+        <point x="75" y="224"></point>
+      </polygon>
+    </shape>
+    <shape name="truck" rotatable="false" editableColorIndex="0">
+      <rectangle endX="195" startY="45" marked="true" color="-1920102913" endY="187" startX="4" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="296" y="193"></point>
+        <point x="296" y="150"></point>
+        <point x="259" y="134"></point>
+        <point x="244" y="104"></point>
+        <point x="208" y="104"></point>
+        <point x="207" y="194"></point>
+      </polygon>
+      <rectangle endX="195" startY="60" marked="false" color="-1" endY="105" startX="195" filled="true"></rectangle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="238" y="112"></point>
+        <point x="252" y="141"></point>
+        <point x="219" y="141"></point>
+        <point x="218" y="112"></point>
+      </polygon>
+      <circle x="234" y="174" marked="false" color="255" diameter="42" filled="true"></circle>
+      <rectangle endX="214" startY="185" marked="true" color="-1920102913" endY="194" startX="181" filled="true"></rectangle>
+      <circle x="144" y="174" marked="false" color="255" diameter="42" filled="true"></circle>
+      <circle x="24" y="174" marked="false" color="255" diameter="42" filled="true"></circle>
+      <circle x="24" y="174" marked="true" color="-1920102913" diameter="42" filled="false"></circle>
+      <circle x="144" y="174" marked="true" color="-1920102913" diameter="42" filled="false"></circle>
+      <circle x="234" y="174" marked="true" color="-1920102913" diameter="42" filled="false"></circle>
+    </shape>
+    <shape name="turtle" rotatable="true" editableColorIndex="0">
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="215" y="204"></point>
+        <point x="240" y="233"></point>
+        <point x="246" y="254"></point>
+        <point x="228" y="266"></point>
+        <point x="215" y="252"></point>
+        <point x="193" y="210"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="195" y="90"></point>
+        <point x="225" y="75"></point>
+        <point x="245" y="75"></point>
+        <point x="260" y="89"></point>
+        <point x="269" y="108"></point>
+        <point x="261" y="124"></point>
+        <point x="240" y="105"></point>
+        <point x="225" y="105"></point>
+        <point x="210" y="105"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="105" y="90"></point>
+        <point x="75" y="75"></point>
+        <point x="55" y="75"></point>
+        <point x="40" y="89"></point>
+        <point x="31" y="108"></point>
+        <point x="39" y="124"></point>
+        <point x="60" y="105"></point>
+        <point x="75" y="105"></point>
+        <point x="90" y="105"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="132" y="85"></point>
+        <point x="134" y="64"></point>
+        <point x="107" y="51"></point>
+        <point x="108" y="17"></point>
+        <point x="150" y="2"></point>
+        <point x="192" y="18"></point>
+        <point x="192" y="52"></point>
+        <point x="169" y="65"></point>
+        <point x="172" y="87"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="85" y="204"></point>
+        <point x="60" y="233"></point>
+        <point x="54" y="254"></point>
+        <point x="72" y="266"></point>
+        <point x="85" y="252"></point>
+        <point x="107" y="210"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="119" y="75"></point>
+        <point x="179" y="75"></point>
+        <point x="209" y="101"></point>
+        <point x="224" y="135"></point>
+        <point x="220" y="225"></point>
+        <point x="175" y="261"></point>
+        <point x="128" y="261"></point>
+        <point x="81" y="224"></point>
+        <point x="74" y="135"></point>
+        <point x="88" y="99"></point>
+      </polygon>
+    </shape>
+    <shape name="wheel" rotatable="false" editableColorIndex="0">
+      <circle x="3" y="3" marked="true" color="-1920102913" diameter="294" filled="true"></circle>
+      <circle x="30" y="30" marked="false" color="255" diameter="240" filled="true"></circle>
+      <line endX="150" startY="285" marked="true" color="-1920102913" endY="15" startX="150"></line>
+      <line endX="285" startY="150" marked="true" color="-1920102913" endY="150" startX="15"></line>
+      <circle x="120" y="120" marked="true" color="-1920102913" diameter="60" filled="true"></circle>
+      <line endX="79" startY="40" marked="true" color="-1920102913" endY="269" startX="216"></line>
+      <line endX="269" startY="84" marked="true" color="-1920102913" endY="221" startX="40"></line>
+      <line endX="269" startY="216" marked="true" color="-1920102913" endY="79" startX="40"></line>
+      <line endX="221" startY="40" marked="true" color="-1920102913" endY="269" startX="84"></line>
+    </shape>
+    <shape name="wolf" rotatable="false" editableColorIndex="0">
+      <polygon color="255" filled="true" marked="false">
+        <point x="253" y="133"></point>
+        <point x="245" y="131"></point>
+        <point x="245" y="133"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="2" y="194"></point>
+        <point x="13" y="197"></point>
+        <point x="30" y="191"></point>
+        <point x="38" y="193"></point>
+        <point x="38" y="205"></point>
+        <point x="20" y="226"></point>
+        <point x="20" y="257"></point>
+        <point x="27" y="265"></point>
+        <point x="38" y="266"></point>
+        <point x="40" y="260"></point>
+        <point x="31" y="253"></point>
+        <point x="31" y="230"></point>
+        <point x="60" y="206"></point>
+        <point x="68" y="198"></point>
+        <point x="75" y="209"></point>
+        <point x="66" y="228"></point>
+        <point x="65" y="243"></point>
+        <point x="82" y="261"></point>
+        <point x="84" y="268"></point>
+        <point x="100" y="267"></point>
+        <point x="103" y="261"></point>
+        <point x="77" y="239"></point>
+        <point x="79" y="231"></point>
+        <point x="100" y="207"></point>
+        <point x="98" y="196"></point>
+        <point x="119" y="201"></point>
+        <point x="143" y="202"></point>
+        <point x="160" y="195"></point>
+        <point x="166" y="210"></point>
+        <point x="172" y="213"></point>
+        <point x="173" y="238"></point>
+        <point x="167" y="251"></point>
+        <point x="160" y="248"></point>
+        <point x="154" y="265"></point>
+        <point x="169" y="264"></point>
+        <point x="178" y="247"></point>
+        <point x="186" y="240"></point>
+        <point x="198" y="260"></point>
+        <point x="200" y="271"></point>
+        <point x="217" y="271"></point>
+        <point x="219" y="262"></point>
+        <point x="207" y="258"></point>
+        <point x="195" y="230"></point>
+        <point x="192" y="198"></point>
+        <point x="210" y="184"></point>
+        <point x="227" y="164"></point>
+        <point x="242" y="144"></point>
+        <point x="259" y="145"></point>
+        <point x="284" y="151"></point>
+        <point x="277" y="141"></point>
+        <point x="293" y="140"></point>
+        <point x="299" y="134"></point>
+        <point x="297" y="127"></point>
+        <point x="273" y="119"></point>
+        <point x="270" y="105"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="-1" y="195"></point>
+        <point x="14" y="180"></point>
+        <point x="36" y="166"></point>
+        <point x="40" y="153"></point>
+        <point x="53" y="140"></point>
+        <point x="82" y="131"></point>
+        <point x="134" y="133"></point>
+        <point x="159" y="126"></point>
+        <point x="188" y="115"></point>
+        <point x="227" y="108"></point>
+        <point x="236" y="102"></point>
+        <point x="238" y="98"></point>
+        <point x="268" y="86"></point>
+        <point x="269" y="92"></point>
+        <point x="281" y="87"></point>
+        <point x="269" y="103"></point>
+        <point x="269" y="113"></point>
+      </polygon>
+    </shape>
+    <shape name="x" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="270" y="75"></point>
+        <point x="225" y="30"></point>
+        <point x="30" y="225"></point>
+        <point x="75" y="270"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="30" y="75"></point>
+        <point x="75" y="30"></point>
+        <point x="270" y="225"></point>
+        <point x="225" y="270"></point>
+      </polygon>
+    </shape>
+  </turtleShapes>
+  <linkShapes>
+    <shape name="default" curviness="0.0">
+      <lines>
+        <line x="-0.2" visible="false">
+          <dash value="0.0"></dash>
+          <dash value="1.0"></dash>
+        </line>
+        <line x="0.0" visible="true">
+          <dash value="1.0"></dash>
+          <dash value="0.0"></dash>
+        </line>
+        <line x="0.2" visible="false">
+          <dash value="0.0"></dash>
+          <dash value="1.0"></dash>
+        </line>
+      </lines>
+      <indicator>
+        <shape name="link direction" rotatable="true" editableColorIndex="0">
+          <line endX="90" startY="150" marked="true" color="-1920102913" endY="180" startX="150"></line>
+          <line endX="210" startY="150" marked="true" color="-1920102913" endY="180" startX="150"></line>
+        </shape>
+      </indicator>
+    </shape>
+  </linkShapes>
+  <previewCommands>setup repeat 75 [ go ]</previewCommands>
+  <experiments>
+    <experiment name="Therapeutic-Window-Sweep" repetitions="20" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="5000">
+      <setup>setup</setup>
+      <go>go</go>
+      <metrics>
+        <metric>tissue-viability</metric>
+        <metric>count cancer-cells</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="glucose-inflow">
+          <value value="0.5"></value>
+          <value value="1"></value>
+          <value value="1.5"></value>
+          <value value="2"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="chemo-dosage">
+          <value value="0"></value>
+          <value value="1"></value>
+          <value value="2"></value>
+          <value value="3"></value>
+          <value value="4"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="chemo-interval">
+          <value value="30"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="cancer-greed">
+          <value value="2"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="starvation-tolerance">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="resistance-mutation-rate">
+          <value value="0.02"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="normal-lifespan">
+          <value value="150"></value>
+        </enumeratedValueSet>
+      </constants>
+    </experiment>
+    <experiment name="experiment" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="true">
+      <setup>setup</setup>
+      <go>go</go>
+      <metrics>
+        <metric>count turtles</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="cancer-greed">
+          <value value="3"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="chemo-interval">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="normal-lifespan">
+          <value value="60"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="glucose-inflow">
+          <value value="1.8"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="starvation-tolerance">
+          <value value="4"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="resistance-mutation-rate">
+          <value value="0.05"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="chemo-dosage">
+          <value value="0"></value>
+        </enumeratedValueSet>
+      </constants>
+    </experiment>
+  </experiments>
+</model>
